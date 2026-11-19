@@ -1,0 +1,2 @@
+model,dataset,num_users,hr@5,ndcg@5,hr@10,ndcg@10,hr@20,ndcg@20,factors,seed,train_time_sec,scoring_time_sec,zero_score_ratio
+TruncatedSVD,Validation,200,0.33,0.22050947079118646,0.52,0.28257305943838334,0.71,0.33129102523475046,32,42,0.575,0.002,0.0
