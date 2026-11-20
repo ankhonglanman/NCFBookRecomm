@@ -1,0 +1,3 @@
+﻿split,num_users,hr@5,ndcg@5,hr@10,ndcg@10,hr@20,ndcg@20,checkpoint,checkpoint_epoch,checkpoint_sha256
+validation,53424,0.754,0.5782,0.8722,0.6168,0.9477,0.6361,best_model_6m.pt,1,f0284104bbdb72ccd0065c6277cdd16d7d3603f3d870396e351d66301c0d87d2
+test,53424,0.7515,0.5759,0.8717,0.6151,0.9494,0.635,best_model_6m.pt,1,f0284104bbdb72ccd0065c6277cdd16d7d3603f3d870396e351d66301c0d87d2

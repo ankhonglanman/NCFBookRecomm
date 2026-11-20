@@ -1,0 +1,34 @@
+\section{Kết luận và hướng phát triển}
+
+\subsection{Kết luận}
+Đề tài đã xây dựng hoàn chỉnh hệ thống gợi ý sách cá nhân hóa Book-NCF dựa trên kiến trúc NCF (GMF, MLP, NeuMF), bao gồm pipeline hoàn chỉnh từ data preprocessing, dynamic negative sampling, chia tập 3-Way LOO không data leakage đến benchmark baseline và Top-K inference thực tế trên dataset Goodbooks-10k (ở cả phiên bản 1M local và 6M đầy đủ). Chiến lược fine-tuning với LR annealing giúp mô hình NeuMF đạt hiệu năng toàn tập trên 53.424 người dùng là Val HR@10 = 0,8722, Val NDCG@10 = 0,6168 và Test HR@10 = 0,8717, Test NDCG@10 = 0,6151. Trên bảng benchmark thống nhất 5.000 người dùng Test (\texttt{seed = 42}), NeuMF đạt HR@10 = 0,8784 và NDCG@10 = 0,6235, dẫn đầu đồng thời trên cả hai nhóm chỉ số HR và NDCG ở mọi mốc \(K \in \{5, 10, 20\}\).
+
+\subsection{Hướng phát triển}
+\begin{itemize}
+    \item Full-Catalog Evaluation: Mở rộng phép đo từ 100 sampled candidate sang ranking trên toàn bộ catalog 10.000 sách nhằm phản ánh sát hơn điều kiện vận hành thực tế.
+    \item Khai thác thêm Side Information và kiến trúc mới: Tận dụng cột \texttt{rating} (trọng số mức độ yêu thích), tag thể loại (\texttt{book\_tags.csv}, \texttt{tags.csv}) và danh sách muốn đọc (\texttt{to\_read.csv}), hoặc thử nghiệm các mô hình graph-based và sequential recommender như Light Graph Convolution Network (LightGCN) và Self-Attentive Sequential Recommendation (SASRec).
+\end{itemize}
+
+\begin{thebibliography}{9}
+
+\bibitem{he2017ncf}
+Xiangnan He, Lizi Liao, Hanwang Zhang, Liqiang Nie, Xia Hu, and Tat-Seng Chua.
+\textit{Neural Collaborative Filtering}.
+Proceedings of the 26th International Conference on World Wide Web (WWW '17), pp. 173--182, 2017.
+
+\bibitem{goodbooks10k}
+Zygmunt Zajac.
+\textit{Goodbooks-10k: a new dataset for book recommendations}.
+FastML / GitHub Repository: \url{https://github.com/zygmuntz/goodbooks-10k}, 2017.
+
+\bibitem{pytorch}
+Adam Paszke et al.
+\textit{PyTorch: An Imperative Style, High-Performance Deep Learning Library}.
+Advances in Neural Information Processing Systems 32 (NeurIPS), pp. 8024--8035, 2019.
+
+\bibitem{sklearn}
+Fabian Pedregosa et al.
+\textit{Scikit-learn: Machine Learning in Python}.
+Journal of Machine Learning Research, vol. 12, pp. 2825--2830, 2011.
+
+\end{thebibliography}

@@ -1,0 +1,31 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage{hcmut}
+\usepackage[vietnamese]{babel}
+\usepackage{float}
+\usepackage[unicode,plainpages=false,pdfpagelabels]{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    urlcolor=blue,
+    linkcolor=black,
+    citecolor=black
+}
+
+\graphicspath{{./}{Images/}{Các_phương_pháp_đối_chứng_và_đánh_giáhệ_thống_gợi_ý_sách/}}
+
+\begin{document}
+
+\hypersetup{pageanchor=false}
+\include{Sections/1-Title}
+\hypersetup{pageanchor=true}
+\include{Sections/2-GroupReport}
+
+\tableofcontents
+\newpage
+
+\include{Sections/3-Content}
+\input{Các_phương_pháp_đối_chứng_và_đánh_giáhệ_thống_gợi_ý_sách/noi_dung}
+\FloatBarrier
+\include{Sections/5-Conclusion}
+
+\end{document}

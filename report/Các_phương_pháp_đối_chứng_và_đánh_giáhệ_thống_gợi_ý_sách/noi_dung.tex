@@ -1,0 +1,325 @@
+% Noi dung da duoc duyet; co the ghep bang \input{noi_dung}.
+\section{Các phương pháp Baseline}\label{sec:ca-1}
+
+Năm baseline được triển khai gồm Random, Popularity, ItemCosine, User-based K-Nearest Neighbors (UserKNN) và Truncated Singular Value Decomposition (TruncatedSVD). Các baseline này được sử dụng để đánh giá hiệu quả của NeuMF trong bài toán gợi ý sách Top-K.
+
+
+Gọi \(U\) là tập người dùng, \(I\) là tập sách và \(R\) là user--item interaction matrix được xây dựng từ tập Train:
+
+
+\begin{equation}
+R_{ui}=
+\begin{cases}
+1,&\text{nếu người dùng }u\text{ đã tương tác với sách }i\text{ trong tập Train},\\
+0,&\text{nếu chưa ghi nhận tương tác trong tập Train}.
+\end{cases}
+\label{eq:ca-1}
+\end{equation}
+
+Trong cách biểu diễn này, các rating được chuyển thành binary implicit feedback. Giá trị 1 thể hiện một tương tác đã quan sát, không phân biệt mức rating từ 1 đến 5 sao. Giá trị 0 không khẳng định người dùng không thích sách mà chỉ thể hiện chưa có tương tác được ghi nhận trong tập Train.
+
+
+\subsection{Random}\label{sec:ca-1-1}
+
+Random gán cho mỗi candidate một score ngẫu nhiên được lấy từ phân phối đều trên khoảng \([0,1)\), sau đó ranking các candidate theo score giảm dần.
+
+
+Phương pháp không sử dụng lịch sử tương tác để tính score, do đó đóng vai trò baseline tối thiểu. Bộ random number generator được cố định seed bằng 42 để bảo đảm reproducibility trong cùng điều kiện thực nghiệm.
+
+
+\subsection{Popularity}\label{sec:ca-1-2}
+
+Popularity tính score của một cuốn sách bằng tổng số tương tác với sách đó trong tập Train:
+
+
+\begin{equation}
+s_{\mathrm{pop}}(u,i)=\sum_{v\in U}R_{vi}.
+\label{eq:ca-2}
+\end{equation}
+
+Sách có nhiều tương tác hơn nhận score cao hơn. Score của một cuốn sách giống nhau đối với mọi người dùng, nên phương pháp chưa thể hiện tính cá nhân hóa.
+
+
+Popularity có ưu điểm đơn giản và dễ triển khai. Tuy nhiên, phương pháp có xu hướng ưu tiên các sách phổ biến và chưa khai thác sự khác biệt trong lịch sử tương tác của từng người dùng. Toàn bộ số đếm được tính từ tập Train để tránh data leakage từ tập hold-out khi xây dựng mô hình.
+
+
+\subsection{ItemCosine}\label{sec:ca-1-3}
+
+ItemCosine biểu diễn mỗi cuốn sách bằng một interaction vector theo người dùng. Với hai vector khác không, cosine similarity giữa hai sách \(i\) và \(j\) được tính bằng:
+
+
+\begin{equation}
+\operatorname{sim}(i,j)=
+\frac{R_{:,i}^{\top}R_{:,j}}
+{\|R_{:,i}\|_2\|R_{:,j}\|_2}.
+\label{eq:ca-3}
+\end{equation}
+
+Gọi \(I_u^{\mathrm{train}}\) là tập sách người dùng \(u\) đã tương tác trong tập Train. Score của candidate \(i\) được tính bằng tổng cosine similarity với các sách trong lịch sử đó:
+
+
+\begin{equation}
+s_{\mathrm{item}}(u,i)=
+\sum_{j\in I_u^{\mathrm{train}}}\operatorname{sim}(i,j).
+\label{eq:ca-4}
+\end{equation}
+
+Trong triển khai, các vector sách được chuẩn hóa bằng L2 normalization. Với từng người dùng, chương trình tổng hợp các vector tương ứng với lịch sử Train rồi tính score cho candidate.
+
+
+Phương pháp tạo gợi ý cá nhân hóa thông qua lịch sử của từng người dùng. Hạn chế là cosine similarity phụ thuộc vào các tương tác chung đã quan sát; sách có ít thông tin tương tác có thể khó được biểu diễn đầy đủ.
+
+
+\subsection{UserKNN}\label{sec:ca-1-4}
+
+UserKNN khai thác những người dùng có lịch sử tương tác tương đồng. Cosine similarity được tính giữa các hàng của ma trận \(R\).
+
+
+Với người dùng \(u\), chương trình loại chính người dùng đó khỏi danh sách neighbor, chỉ giữ các cosine similarity dương và chọn tối đa \(k=10\) neighbor. Gọi tập neighbor được chọn là \(N_k(u)\), score của candidate \(i\) được tính theo:
+
+
+\begin{equation}
+s_{\mathrm{KNN}}(u,i)=
+\frac{
+\sum_{v\in N_k(u)}\operatorname{sim}(u,v)R_{vi}
+}{
+\sum_{v\in N_k(u)}\operatorname{sim}(u,v)
+}.
+\label{eq:ca-5}
+\end{equation}
+
+Những người dùng có cosine similarity cao đóng góp nhiều hơn vào score gợi ý. Nếu không có neighbor phù hợp, chương trình giữ score của các candidate bằng 0.
+
+
+Phương pháp có cách giải thích trực quan, nhưng kết quả phụ thuộc vào mức độ trùng lặp lịch sử và số neighbor được chọn. Thực nghiệm hiện tại sử dụng \(k=10\); kết quả của cấu hình này chưa đại diện cho mọi lựa chọn \(k\).
+
+
+\subsection{TruncatedSVD}\label{sec:ca-1-5}
+
+TruncatedSVD giảm chiều ma trận tương tác \(R\) để xây dựng các latent representation cho người dùng và sách:
+
+
+\begin{equation}
+R\approx U_d\Sigma_dV_d^{\top},
+\label{eq:ca-6}
+\end{equation}
+
+trong đó \(d\) là số latent dimension được giữ lại. Latent representation của người dùng có thể viết dưới dạng \(P=RV_d\). Score của một cặp user--item được tính bằng tích vô hướng:
+
+
+\begin{equation}
+s_{\mathrm{SVD}}(u,i)=P_{u,:}V_{i,:}^{\top}.
+\label{eq:ca-7}
+\end{equation}
+
+Notebook benchmark sử dụng \(d = 64\) latent dimension, thuật toán \texttt{\detokenize{randomized}}, 7 iteration (\texttt{n\_iter = 7}) và seed 42. Ma trận đầu vào là ma trận tương tác nhị phân không mean-centered. Đây không phải mô hình dự đoán rating có user/item bias được tối ưu trực tiếp theo Root Mean Squared Error (RMSE).
+
+
+Phương pháp khai thác latent structure từ toàn bộ ma trận tương tác. Tuy nhiên, chất lượng biểu diễn phụ thuộc vào số latent dimension và mức độ phù hợp của low-rank approximation đối với dữ liệu.
+
+
+\subsection{Tổ chức tính toán}\label{sec:ca-1-6}
+
+Ma trận tương tác được lưu dưới dạng sparse matrix Compressed Sparse Row (CSR) nhằm tránh lưu đầy đủ các phần tử bằng 0. Các phép tính cosine similarity và UserKNN được thực hiện bằng phép toán trên sparse matrix, không tạo toàn bộ user--user similarity matrix ở dạng dense matrix.
+
+
+Các phương pháp tạo score cho cùng candidate list, sau đó chuyển score vào một evaluation function chung. Việc thống nhất bước evaluation giúp giảm khác biệt do cách sắp xếp và cách tính chỉ số giữa các mô hình.
+
+
+\section{Benchmark Protocol chung với NeuMF}\label{sec:ca-2}
+
+\subsection{Dữ liệu sử dụng}\label{sec:ca-2-1}
+
+Thực nghiệm sử dụng Goodbooks-10k với 5.976.479 rating của 53.424 người dùng trên 10.000 sách.
+
+
+Log data preprocessing cho thấy ngưỡng rating bằng 1 và bước \(K\)-core filtering (\(K=5\)) cho cả người dùng và sách giữ nguyên số tương tác. Sau khi chia dữ liệu, các tập có quy mô:
+
+
+\begin{table}[htbp]
+\centering\small
+\caption{Quy mô các tập dữ liệu sau bước data preprocessing.}
+\label{tab:ca-data}
+\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X r}
+\toprule
+Thành phần & Số positive interaction \\
+\midrule
+Train & 5.869.631 \\
+Validation & 53.424 \\
+Test & 53.424 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Mỗi người dùng được giữ lại một tương tác cho Validation và một tương tác khác cho Test. Các tương tác còn lại thuộc tập Train. Do file rating đang sử dụng không có cột timestamp, chương trình shuffle với seed cố định trước khi chọn các hold-out interaction. Vì vậy, cách chia này được mô tả là Random LOO cho từng tập.
+
+
+\subsection{Kết nối với mô hình NeuMF}\label{sec:ca-2-2}
+
+Các baseline được xây dựng từ cùng tập Train và cùng ID mapping với dữ liệu dùng để đánh giá NeuMF. Mô hình NeuMF được nạp từ checkpoint \texttt{\detokenize{best_model_6m.pt}} do Bình An cung cấp.
+
+
+Trước khi chạy evaluation trên Test, hệ thống đối chiếu NDCG@10 trên Validation với giá trị lưu trong checkpoint. Trong lượt benchmark thống nhất được sử dụng, cả hai giá trị đều đạt 0,6168 sau khi làm tròn bốn chữ số thập phân (SHA-256: \texttt{\detokenize{f0284104bbdb72ccd0065c6277cdd16d}\allowbreak\detokenize{7d3603f3d870396e351d66301c0d87d2}}). Kiểm tra này cung cấp căn cứ trực tiếp về sự khớp hoàn toàn của dữ liệu tái tạo với checkpoint.
+
+
+\subsection{Thiết lập Benchmark}\label{sec:ca-2-3}
+
+Benchmark lấy mẫu 5.000 người dùng từ tập Test với seed 42. Mỗi người dùng có 100 candidate, gồm một target item đã được giữ lại và 99 negative sample lấy ngoài toàn bộ lịch sử tương tác đã biết.
+
+
+\begin{table}[htbp]
+\centering\small
+\caption{Thiết lập benchmark chung giữa sáu mô hình.}
+\label{tab:ca-setup}
+\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X r}
+\toprule
+Thiết lập & Giá trị \\
+\midrule
+Số mô hình & 6 \\
+Người dùng Test được đánh giá & 5.000 \\
+Candidate mỗi user & 100 \\
+Target item mỗi user & 1 \\
+Negative sample mỗi user & 99 \\
+Các giá trị K & 5, 10, 20 \\
+Tham số \(k\) của UserKNN & 10 \\
+Số latent dimension \(d\) của TruncatedSVD & 64 \\
+Sampling seed & 42 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Sáu mô hình chấm điểm trên cùng người dùng và cùng candidate list. Evaluation function sắp xếp score giảm dần; khi bằng điểm, sách có internal index nhỏ hơn được ưu tiên. Quy tắc này không ưu tiên target item chỉ vì item đó được đặt ở cột đầu của candidate list.
+
+
+Kết quả Validation của các lượt chạy baseline riêng được phân biệt với bảng Test chung. Bảng kết quả cuối được lấy từ lượt benchmark thống nhất trong notebook T12.
+
+
+\section{Các chỉ số Evaluation}\label{sec:ca-3}
+
+Gọi \(r_u\) là rank (bắt đầu từ 1) của target item đối với người dùng \(u\), và \(N\) là số người dùng được đánh giá.
+
+
+\subsection{Hit Ratio@K (HR@K)}\label{sec:ca-3-1}
+
+\begin{equation}
+\operatorname{HR}@K=\frac{1}{N}\sum_{u=1}^{N}\mathbf{1}[r_u\leq K].
+\label{eq:ca-8}
+\end{equation}
+
+HR@K đo tỷ lệ người dùng có target item xuất hiện trong Top-K. Chỉ số này quan tâm đến việc tìm thấy target item, không phân biệt target item đứng ở vị trí nào bên trong Top-K.
+
+
+\subsection{Normalized Discounted Cumulative Gain@K (NDCG@K)}\label{sec:ca-3-2}
+
+Với mỗi người dùng có một target item, NDCG@K được tính bằng:
+
+
+\begin{equation}
+\operatorname{NDCG}@K=
+\frac{1}{N}\sum_{u=1}^{N}
+\frac{\mathbf{1}[r_u\leq K]}{\log_2(r_u+1)}.
+\label{eq:ca-9}
+\end{equation}
+
+NDCG ưu tiên việc đưa target item lên những vị trí đầu danh sách. Ví dụ, target item ở hạng 1 và hạng 10 đều được tính là một lần trúng theo HR@10, nhưng hạng 1 đóng góp điểm NDCG cao hơn.
+
+
+Cả HR@K và NDCG@K nằm trong khoảng \([0,1]\), với giá trị cao hơn thể hiện hiệu năng tốt hơn theo chỉ số tương ứng. Hai chỉ số được sử dụng đồng thời để đánh giá khả năng truy hồi target item và chất lượng ranking ở các vị trí đầu.
+
+
+\FloatBarrier
+\section{Kết quả Benchmark}\label{sec:ca-4}
+
+Bảng~\ref{tab:ca-results} trình bày kết quả Test trên cùng 5.000 người dùng và 100 candidate mỗi người. Các giá trị được làm tròn đến bốn chữ số thập phân.
+
+
+\begin{table}[htbp]
+\centering\small
+\caption{Kết quả Test trên 5.000 người dùng, mỗi người có 100 candidate. Giá trị tốt nhất theo từng cột được in đậm.}
+\label{tab:ca-results}
+\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X *{6}{r}}
+\toprule
+Mô hình & HR@5 & NDCG@5 & HR@10 & NDCG@10 & HR@20 & NDCG@20 \\
+\midrule
+NeuMF & \textbf{0,7590} & \textbf{0,5847} & \textbf{0,8784} & \textbf{0,6235} & \textbf{0,9516} & \textbf{0,6422} \\
+Random & 0,0494 & 0,0296 & 0,0964 & 0,0448 & 0,1944 & 0,0693 \\
+Popularity & 0,4078 & 0,2928 & 0,5318 & 0,3328 & 0,6770 & 0,3695 \\
+ItemCosine & 0,7226 & 0,5594 & 0,8490 & 0,6004 & 0,9382 & 0,6232 \\
+UserKNN (\(k=10\)) & 0,6448 & 0,5240 & 0,7152 & 0,5471 & 0,7746 & 0,5621 \\
+TruncatedSVD (\(d=64\)) & 0,7032 & 0,5636 & 0,8232 & 0,6024 & 0,9150 & 0,6258 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+NeuMF đạt giá trị cao nhất trên cả HR và NDCG ở toàn bộ ba mốc K (5, 10 và 20). Trong nhóm năm mô hình baseline, ItemCosine dẫn đầu về HR, còn TruncatedSVD dẫn đầu về NDCG.
+
+
+\section{Trực quan hóa kết quả}\label{sec:ca-5}
+
+Kết quả tại K = 10 được trình bày bằng hai biểu đồ thanh ngang, lần lượt cho HR@10 và NDCG@10. Các mô hình được giữ cùng thứ tự trong hai biểu đồ để thuận tiện đối chiếu. Mỗi thanh có nhãn giá trị, và hai trục sử dụng cùng khoảng điểm từ 0 đến 1.
+
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth]{figures/T13_benchmark_top10.png}
+\caption{So sánh HR@10 và NDCG@10 của sáu mô hình trên Goodbooks-10k.}
+\label{fig:ca-top10}
+\end{figure}
+
+Biểu đồ cho thấy NeuMF dẫn đầu đồng thời ở cả HR@10 (0,8784) và NDCG@10 (0,6235). Trong nhóm các baseline, ItemCosine đạt HR@10 cao hơn TruncatedSVD (0,8490 so với 0,8232), trong khi TruncatedSVD nhỉnh hơn nhẹ ở NDCG@10 (0,6024 so với 0,6004). Vì vậy, việc theo dõi đồng thời cả hai chỉ số giúp phân biệt rõ mức độ bao phủ Top-K và chất lượng ranking ở các vị trí đầu.
+
+
+\FloatBarrier
+\section{Phân tích và thảo luận}\label{sec:ca-6}
+
+\subsection{Khả năng đưa Target Item vào Top-K}\label{sec:ca-6-1}
+
+NeuMF đạt HR@10 bằng 0,8784, tương ứng với 4.392 trong 5.000 người dùng có target item xuất hiện trong Top-10. ItemCosine đạt 0,8490, tương ứng 4.245 người dùng. Chênh lệch giữa hai mô hình là 2,94 điểm phần trăm, tương ứng 147 lượt hit target item nhiều hơn cho NeuMF.
+
+
+So với TruncatedSVD (0,8232, tương ứng 4.116 người dùng), NeuMF cao hơn 5,52 điểm phần trăm HR@10, tức nhiều hơn 276 lượt hit target item. Ưu thế về HR của NeuMF được quan sát nhất quán ở cả K = 5 (0,7590), K = 10 (0,8784) và K = 20 (0,9516) trong lượt benchmark thống nhất này.
+
+
+\subsection{Chất lượng Ranking ở các vị trí đầu}\label{sec:ca-6-2}
+
+Sau quá trình fine-tuning với LR bằng \(10^{-6}\), NeuMF cũng dẫn đầu về NDCG@10 với mức 0,6235, vượt qua TruncatedSVD (0,6024) và ItemCosine (0,6004). Chênh lệch NDCG@10 giữa NeuMF và TruncatedSVD đạt xấp xỉ 0,0211, còn so với ItemCosine là 0,0231.
+
+
+Kết quả cho thấy khi các embedding vector của NeuMF hội tụ mịn nhờ bước LR annealing, mô hình không chỉ đưa target item vào Top-10 thường xuyên hơn mà còn đẩy target item lên các thứ hạng đầu danh sách tốt hơn so với hai baseline mạnh là TruncatedSVD và ItemCosine.
+
+
+Trong nội bộ nhóm baseline, chênh lệch NDCG@10 giữa TruncatedSVD và ItemCosine chỉ khoảng 0,0020. Khi chưa có evaluation qua nhiều seed hoặc phép kiểm định phù hợp, chưa thể kết luận mức chênh lệch giữa hai baseline này ổn định hay có ý nghĩa thống kê.
+
+
+\subsection{Vai trò của các Baseline}\label{sec:ca-6-3}
+
+Random đạt HR@10 bằng 0,0964, gần mức kỳ vọng 0,1 khi ranking ngẫu nhiên một target item trong 100 candidate. Popularity đạt HR@10 bằng 0,5318, cho thấy độ phổ biến của sách cung cấp tín hiệu hữu ích trong benchmark protocol đang sử dụng.
+
+
+ItemCosine, UserKNN và TruncatedSVD đều đạt HR@10 và NDCG@10 cao hơn Popularity. Các phương pháp khai thác cấu trúc tương tác cá nhân hóa vì vậy vượt trội hơn baseline chỉ dựa trên độ phổ biến trong thực nghiệm này.
+
+
+UserKNN với \(k=10\) neighbor đạt kết quả thấp hơn ItemCosine và TruncatedSVD. Tuy nhiên, đây là kết quả của một cấu hình cụ thể; cần thử thêm giá trị \(k\) hoặc phân tích mức độ trùng lặp lịch sử để giải thích đầy đủ sự khác biệt.
+
+
+\subsection{Giới hạn của thực nghiệm}\label{sec:ca-6-4}
+
+Thứ nhất, mỗi người dùng chỉ được đánh giá trên 100 sampled candidate. Kết quả này chưa đo trực tiếp chất lượng khi phải ranking full-catalog 10.000 sách.
+
+
+Thứ hai, thực nghiệm sử dụng một cách chia dữ liệu và một sampling seed cho người dùng. Cần chạy thêm nhiều cấu hình để đánh giá độ ổn định của kết quả.
+
+
+Thứ ba, \(K\)-core filtering (\(K=5\)) giữ nguyên số tương tác trong lượt data preprocessing này. Do đó, kết quả hiện tại chưa chứng minh được tác động cải thiện riêng của bước \(K\)-core filtering.
+
+
+Thứ tư, các rating được chuyển thành binary implicit feedback. Phép đánh giá đo khả năng truy hồi lại một sách đã có tương tác, chưa trực tiếp phản ánh mức độ yêu thích hoặc sự hài lòng của người dùng.
+
+
+Cuối cùng, các cấu hình \(k=10\) của UserKNN và \(d=64\) của TruncatedSVD là cấu hình được dùng trong benchmark. Kết quả hiện tại chưa chứng minh đây là cấu hình tối ưu trên bộ 6M.
+
+
+Trong phạm vi thực nghiệm đã thực hiện, NeuMF (sau fine-tuning bằng LR annealing) dẫn đầu đồng thời về cả HR và NDCG ở toàn bộ các mốc K (5, 10 và 20). Trong nhóm baseline, ItemCosine dẫn đầu về HR và TruncatedSVD dẫn đầu về NDCG với khoảng cách rất gần nhau. Các kết luận này gắn với dataset, cấu hình và benchmark protocol đã mô tả.

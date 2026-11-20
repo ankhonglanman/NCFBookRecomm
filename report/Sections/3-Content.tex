@@ -1,0 +1,135 @@
+\section{Tổng quan bài toán và Dataset}
+
+\subsection{Bài toán gợi ý sách Top-K với Implicit Feedback}
+Trong các hệ thống gợi ý hiện đại, hành vi explicit feedback (như chấm điểm sao) thường thưa thớt hơn nhiều so với hành vi tương tác tự nhiên (nhấp xem, đọc, lưu danh sách). Vì vậy, đề tài tiếp cận bài toán gợi ý sách cá nhân hóa theo hướng Top-K ranking trên implicit feedback dựa trên framework Neural Collaborative Filtering (NCF) của He và cộng sự (WWW 2017): với mỗi người dùng \(u \in \mathcal{U}\) và cuốn sách \(i \in \mathcal{I}\) chưa tương tác, mô hình dự đoán xác suất tương tác \(\hat{y}_{ui} \in (0, 1)\) để sắp xếp và đề xuất \(K\) cuốn sách phù hợp nhất.
+
+\subsection{Dataset Goodbooks-10k (hai mức quy mô)}
+Dự án sử dụng dataset Goodbooks-10k gồm 10.000 cuốn sách phổ biến cùng file metadata \texttt{books.csv} (tiêu đề, tác giả, năm xuất bản). Quá trình phát triển và thực nghiệm sử dụng hai phiên bản của tập \texttt{ratings.csv}:
+\begin{itemize}
+    \item Phiên bản rút gọn 1M (lưu local tại \texttt{data/raw/ratings.csv} trong repository): gồm 981.756 rating (thang điểm nguyên 1--5) từ 53.424 người dùng trên 10.000 cuốn sách. Sau bước \(K\)-core filtering (\(K=5\)), tập còn 35.659 người dùng, 10.000 sách và 930.605 tương tác; dùng để kiểm thử toàn bộ pipeline trên GPU Quadro T1000 local.
+    \item Phiên bản đầy đủ 6M (tải từ repository gốc \texttt{zygmuntz/goodbooks-10k}): gồm 5.976.479 rating của 53.424 người dùng trên 10.000 cuốn sách (mật độ tương tác xấp xỉ \(1{,}12\%\)). Tất cả 53.424 người dùng đều có từ 5 rating trở lên nên bước \(K\)-core filtering giữ nguyên toàn bộ 5.976.479 tương tác; dùng để training quy mô lớn trên Google Colab (Tesla T4) và benchmark với các mô hình baseline.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering\small
+\caption{Tổng hợp hai mức quy mô dataset Goodbooks-10k sử dụng trong dự án.}
+\label{tab:an-datasets}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X r r r r r}
+\toprule
+Phiên bản dataset & Raw ratings & Sau \(K\)-core & Số user & Train & Val / Test (mỗi tập) \\
+\midrule
+Goodbooks-10k 1M (local) & 981.756 & 930.605 & 35.659 & 859.287 & 35.659 \\
+Goodbooks-10k Full 6M (Colab) & 5.976.479 & 5.976.479 & 53.424 & 5.869.631 & 53.424 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Data Preprocessing và Split Protocol}
+
+Toàn bộ pipeline data preprocessing được cài đặt tự động trong module \texttt{src/data/preprocess.py} qua năm bước chuẩn xác, bảo đảm tính tái lập (\textit{reproducibility}) theo \texttt{seed = 42}:
+\begin{enumerate}
+    \item Implicit Feedback Binarization và Deduplication: Giữ lại các bản ghi có \texttt{rating >= 1.0} (\texttt{min\_rating\_threshold = 1.0}), loại bỏ các cặp \texttt{(user\_id, book\_id)} trùng lặp và quy ước nhãn positive interaction \(y_{ui} = 1\).
+    \item Iterative \(K\)-core Filtering (\(K = 5\)): Lặp luân phiên đến khi ổn định nhằm chỉ giữ người dùng có tối thiểu 5 tương tác và sách có tối thiểu 5 tương tác. Ở tập 1M, có 17.765 người dùng dưới ngưỡng 5 tương tác bị loại bỏ để bảo đảm sau khi tách Validation và Test, mỗi người dùng vẫn còn ít nhất 3 mẫu trong tập Train.
+    \item Continuous ID Mapping (từ 0): Chuyển đổi raw ID sang continuous index \texttt{user\_idx} \(\in [0, M-1]\) và \texttt{item\_idx} \(\in [0, N-1]\), lưu ID mapping hai chiều vào file \texttt{id\_mappings.pkl}.
+    \item 3-Way Leave-One-Out (LOO) Split Protocol: Do \texttt{ratings.csv} của Goodbooks-10k không có cột \texttt{timestamp}, dữ liệu được shuffle xác định với \texttt{seed = 42} rồi tách với mỗi người dùng: 1 hold-out sample giữ lại cho Test (\(T\)), 1 hold-out sample giữ lại cho Validation (\(T-1\)), và các mẫu còn lại (\(1 \dots T-2\)) làm tập Train. Kiểm chứng giao thoa tập cặp \texttt{(user\_idx, item\_idx)} xác nhận có 0 cặp trùng lặp giữa Train, Validation và Test (không có data leakage).
+    \item Negative Sampling:
+    \begin{itemize}
+        \item \emph{Trong khi training}: \texttt{NCFDataset} thực hiện dynamic negative sampling theo từng epoch (\texttt{num\_negatives\_train = 4}, tỷ lệ \(1:4\)), được vectorize bằng NumPy để bảo đảm không chọn trúng các sách người dùng đã tương tác trong tập Train.
+        \item \emph{Trong khi evaluation}: Với mỗi người dùng ở tập Validation và Test, tạo một candidate list gồm 100 candidate: 1 positive item và 99 negative item lấy ngẫu nhiên ngoài toàn bộ lịch sử đã biết (lưu tại \texttt{val\_negatives.csv} và \texttt{test\_negatives.csv}).
+    \end{itemize}
+\end{enumerate}
+
+\section{Kiến trúc mô hình NCF (GMF, MLP và NeuMF)}
+
+Cài đặt ba kiến trúc trong \texttt{src/models/} theo \texttt{configs/config.yaml}: Generalized Matrix Factorization (GMF) (\texttt{gmf.py}), Multi-Layer Perceptron (MLP) (\texttt{mlp.py}) và mô hình hợp nhất Neural Matrix Factorization (NeuMF) (\texttt{neumf.py}).
+
+\begin{figure}[htbp]
+\centering
+\fbox{\parbox{0.92\linewidth}{\small\ttfamily
+\centering
+User ID, Item ID $\longrightarrow$ Separate Embedding Layers\\
+$\downarrow$ \hspace{4.2cm} $\downarrow$\\
+GMF Branch ($\mathbf{p}_u^G, \mathbf{q}_i^G \in \mathbb{R}^{32}$) \hspace{1.0cm} MLP Branch ($\mathbf{p}_u^M, \mathbf{q}_i^M \in \mathbb{R}^{32}$)\\
+$\downarrow$ \hspace{4.2cm} $\downarrow$\\
+Hadamard $\phi^{\mathrm{GMF}} \in \mathbb{R}^{32}$ \hspace{0.5cm} Concat(64)$\rightarrow$Dense(64$\rightarrow$32$\rightarrow$16, ReLU, Drop 0.2)\\
+$\searrow$ \hspace{4.0cm} $\swarrow$\\
+Fusion Layer: Concat($\phi^{\mathrm{GMF}}, \phi^{\mathrm{MLP}}$) $\in \mathbb{R}^{48}$ $\longrightarrow$ Linear(48, 1) $\longrightarrow$ Sigmoid $\hat{y}_{ui}$
+}}
+\caption{Sơ đồ kiến trúc hợp nhất NeuMF sử dụng trong dự án Book-NCF.}
+\label{fig:an-neumf}
+\end{figure}
+
+\begin{itemize}
+    \item GMF Branch: Dùng embedding matrix tuyến tính \(\mathbf{p}_u^G, \mathbf{q}_i^G \in \mathbb{R}^{32}\) (\texttt{latent\_dim\_gmf = 32}) và tính element-wise (Hadamard) product:
+    \begin{equation}
+    \phi^{\mathrm{GMF}} = \mathbf{p}_u^G \odot \mathbf{q}_i^G \in \mathbb{R}^{32}.
+    \end{equation}
+    \item MLP Branch: Dùng embedding space độc lập \(\mathbf{p}_u^M, \mathbf{q}_i^M \in \mathbb{R}^{32}\) (\texttt{latent\_dim\_mlp = 32}), concatenate thành vector 64 chiều rồi đưa qua tháp các hidden layer \([64, 32, 16]\) với activation function Rectified Linear Unit (ReLU) và Dropout \(p = 0{,}2\), thu được vector phi tuyến \(\phi^{\mathrm{MLP}} \in \mathbb{R}^{16}\).
+    \item NeuMF Fusion Layer: Nối hai biểu diễn \([\phi^{\mathrm{GMF}}; \phi^{\mathrm{MLP}}] \in \mathbb{R}^{48}\) và chiếu qua linear layer kết hợp hàm Sigmoid:
+    \begin{equation}
+    \hat{y}_{ui} = \sigma\!\left(\mathbf{h}^{\top}
+    \begin{bmatrix}
+    \mathbf{p}_u^G \odot \mathbf{q}_i^G \\
+    \phi^{\mathrm{MLP}}
+    \end{bmatrix} + b\right).
+    \end{equation}
+    \item Loss Function và Optimizer: Mô hình được tối ưu bằng Binary Cross-Entropy (BCE) với optimizer Adam (\texttt{weight\_decay = 1e-5}). Các embedding layer được khởi tạo theo phân phối chuẩn \(\mathcal{N}(0, 0{,}01^2)\), các linear layer sử dụng Kaiming initialization; codebase đồng thời hỗ trợ nạp pretrained weights từ GMF/MLP rời (\(\alpha = 0{,}5\)) và fine-tune tiếp qua flag \texttt{--resume}.
+\end{itemize}
+
+\section{Training, Fine-Tuning và Top-K Inference}
+
+\subsection{Chiến lược Learning Rate (LR) Annealing}
+Trong quá trình thực nghiệm, khi training NeuMF từ đầu với Learning Rate (LR) cố định (\texttt{lr = 0.001} trên 1M hoặc \texttt{lr = 0.002} trên 6M), các embedding vector nhanh chóng hội tụ về vùng cực tiểu nhưng bị dao động quanh đáy do bước cập nhật còn lớn. Việc tiếp tục khôi phục từ checkpoint tốt nhất qua \texttt{--resume} kết hợp LR annealing (giảm dần từ \texttt{2e-3} xuống \texttt{3e-4}, sau đó tới \texttt{1e-6} trên tập 6M) đã triệt tiêu dao động này, giúp cả Train Loss giảm sâu và chất lượng ranking trên tập Validation bứt phá rõ rệt.
+
+Hai chỉ số ranking chuẩn được theo dõi xuyên suốt quá trình training và evaluation là Hit Ratio (HR) (\(\text{HR}@K\)) và Normalized Discounted Cumulative Gain (NDCG) (\(\text{NDCG}@K\)), sẽ được định nghĩa hình thức tại Mục~\ref{sec:ca-3}.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Tổng hợp các mốc training và fine-tuning mô hình NeuMF đã ghi nhận từ log và notebook thực nghiệm.}
+\label{tab:an-training-runs}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}X c r r r r}
+\toprule
+Thực nghiệm / Giai đoạn & Tập đánh giá & Số user & Val NDCG@10 & Test HR@10 & Test NDCG@10 \\
+\midrule
+1M local -- Base 20 ep (\texttt{lr=1e-3}) & Full Test & 35.659 & 0,4270 & 0,6974 & 0,4260 \\
+1M local -- Sau 3 chặng LR annealing (\texttt{1e-5}) & Full Test & 35.659 & 0,5484 & 0,8080 & 0,5466 \\
+6M Colab -- \texttt{first\_train} (ep 10/20, \texttt{lr=2e-3}) & Full Val & 53.424 & 0,4986 & -- & -- \\
+6M Colab -- \texttt{first\_train} (+5 ep, \texttt{lr=3e-4}) & Full Test & 53.424 & 0,5849 & 0,8510 & 0,5824 \\
+6M Colab -- \texttt{hyper\_param\_cont} (\texttt{lr=1e-6}, ep 1) & Full Test & 53.424 & 0,6168 & 0,8717 & 0,6151 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}
+    \item Ở lượt fine-tuning cuối \texttt{hyper\_param\_cont.ipynb} (file \texttt{checkpoints/best\_model\_6m.pt}, SHA-256 \texttt{\detokenize{f0284104bbdb72ccd0065c6277cdd16d}\allowbreak\detokenize{7d3603f3d870396e351d66301c0d87d2}}), mô hình đạt hiệu năng đồng bộ trên toàn bộ 53.424 người dùng của tập 6M như sau:
+    \begin{itemize}
+        \item \emph{Full Validation (53.424 người dùng)}: HR@5 = 0,7540, NDCG@5 = 0,5782, HR@10 = 0,8722, NDCG@10 = 0,6168, HR@20 = 0,9477, NDCG@20 = 0,6361 (khớp tuyệt đối với \texttt{val\_metrics} lưu trong checkpoint).
+        \item \emph{Full Test độc lập (53.424 người dùng)}: HR@5 = 0,7515, NDCG@5 = 0,5759, HR@10 = 0,8717, NDCG@10 = 0,6151, HR@20 = 0,9494, NDCG@20 = 0,6350.
+    \end{itemize}
+    \item Tính thống nhất với benchmark baseline: Chính checkpoint \texttt{best\_model\_6m.pt} (\texttt{Val NDCG@10 = 0,6168}) này đã được nạp trực tiếp để chấm lại trên tập benchmark 5.000 người dùng (\texttt{seed = 42}) cùng 5 mô hình baseline ở các mục kế tiếp (Bảng~\ref{tab:ca-results}), đạt HR@10 = 0,8784 và NDCG@10 = 0,6235, bảo đảm mọi số liệu trong toàn bộ báo cáo và repository đều thống nhất trên cùng một nguồn duy nhất.
+\end{itemize}
+
+\subsection{Minh họa Top-10 Inference thực tế}
+Bảng~\ref{tab:an-inference} trình bày kết quả inference thực tế từ \texttt{inference.py} (trích từ \texttt{\detokenize{hyper_param_cont.ipynb}}) cho User ID 314 (internal index \texttt{2504}, đã tương tác 181 cuốn sách trong tập Train). Sau khi lọc bỏ 181 sách đã đọc, NeuMF chấm điểm toàn bộ các sách còn lại và đề xuất trọn bộ 7 tập \textit{Harry Potter} ở 7 vị trí đầu cùng các tiểu thuyết giả tưởng/kinh điển liên quan.
+
+\begin{table}[htbp]
+\centering\small
+\caption{Kết quả Top-10 Inference cho User ID 314 từ mô hình NeuMF (6M).}
+\label{tab:an-inference}
+\begin{tabularx}{\linewidth}{c c c >{\raggedright\arraybackslash}X}
+\toprule
+Rank & Score (\(\hat{y}_{ui}\)) & Book ID & Tên sách và tác giả \\
+\midrule
+1 & 0,9614 & 18 & Harry Potter and the Prisoner of Azkaban (Harry Potter, \#3) -- J.K. Rowling, Mary GrandPré, Rufus Beck \\
+2 & 0,9600 & 23 & Harry Potter and the Chamber of Secrets (Harry Potter, \#2) -- J.K. Rowling, Mary GrandPré \\
+3 & 0,9588 & 24 & Harry Potter and the Goblet of Fire (Harry Potter, \#4) -- J.K. Rowling, Mary GrandPré \\
+4 & 0,9569 & 2 & Harry Potter and the Sorcerer's Stone (Harry Potter, \#1) -- J.K. Rowling, Mary GrandPré \\
+5 & 0,9548 & 21 & Harry Potter and the Order of the Phoenix (Harry Potter, \#5) -- J.K. Rowling, Mary GrandPré \\
+6 & 0,9538 & 25 & Harry Potter and the Deathly Hallows (Harry Potter, \#7) -- J.K. Rowling, Mary GrandPré \\
+7 & 0,9527 & 27 & Harry Potter and the Half-Blood Prince (Harry Potter, \#6) -- J.K. Rowling, Mary GrandPré \\
+8 & 0,9385 & 53 & Eragon (The Inheritance Cycle, \#1) -- Christopher Paolini \\
+9 & 0,9363 & 4 & To Kill a Mockingbird -- Harper Lee \\
+10 & 0,9150 & 9 & Angels \& Demons (Robert Langdon, \#1) -- Dan Brown \\
+\bottomrule
+\end{tabularx}
+\end{table}
