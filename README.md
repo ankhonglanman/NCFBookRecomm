@@ -41,8 +41,10 @@ book-ncf/
 │   ├── raw/                 # Raw Goodbooks-10k 1M subset tracked for local runs (ratings.csv, books.csv)
 │   └── processed/           # Processed 1M splits (train.csv, val_negatives.csv, test_negatives.csv, id_mappings.pkl)
 ├── notebooks/
+│   ├── data_preprocess.ipynb    # One-time Colab 6M download, preprocessing & Drive caching notebook
 │   ├── first_train.ipynb        # Colab 6M base training & Learning Rate (LR)-annealed fine-tuning notebook
 │   ├── hyper_param_cont.ipynb   # Extended Colab 6M fine-tuning & inference showcase notebook
+│   ├── inference.ipynb          # Standalone Colab Top-K recommendation inference notebook
 │   ├── Benchmark.ipynb          # Unified 6-model Colab benchmark (NeuMF vs 5 baselines)
 │   └── T12_Benchmark.ipynb      # Baseline T12 Colab benchmark notebook (merged from feature/thanh-ca-baselines)
 ├── report/
@@ -94,31 +96,85 @@ book-ncf/
 
 ## Model Architecture (NeuMF Framework)
 
+The primary model is **NeuMF** (`src/models/neumf.py`), which combines a linear **GMF** branch and a non-linear **MLP** branch with **separate, non-shared embedding tables** before fusing both representations in the final prediction layer. Standalone **GMF** (`src/models/gmf.py`) and **MLP** (`src/models/mlp.py`) architectures are also implemented.
+
 ```text
-                                  Prediction: y_ui
-                                         ▲
-                                         │
-                             [ Output Layer (Linear + Sigmoid) ]
-                                         ▲
-                                         │
-                 ┌───────────────────────┴───────────────────────┐
-                 │                                               │
-        [ GMF Element-wise Product ]                     [ MLP Layer 3 ]
-                 ▲                                               ▲
-          ┌──────┴──────┐                                        │
-          │             │                                 [ MLP Layer 2 ]
-          │             │                                        ▲
-          │             │                                        │
-          │             │                                 [ MLP Layer 1 ]
-          │             │                                        ▲
-          │             │                                 ┌──────┴──────┐
-          │             │                                 │ Concatenate │
-          │             │                                 └──────┬──────┘
-    GMF User Emb   GMF Item Emb                     MLP User Emb   MLP Item Emb
-          ▲             ▲                                 ▲             ▲
-          │             │                                 │             │
-      User ID        Item ID                           User ID       Item ID
+                    Prediction: y_ui in (0, 1)   [shape: (B,)]
+                                       ▲
+                                       │
+                  [ Output Layer: Linear(48 -> 1) + Sigmoid ]
+                                       ▲
+                                       │
+                     [ Fusion Concat: (B, 32 + 16 = 48) ]
+                                       ▲
+                ┌──────────────────────┴──────────────────────┐
+                │                                             │
+   [ GMF Element-wise Product ]               [ MLP Block 3: Linear(32 -> 16) ]
+   [ phi_gmf: shape (B, 32)   ]               [ + ReLU + Dropout(0.2) -> (B, 16) ]
+                ▲                                             ▲
+         ┌──────┴──────┐                                      │
+         │             │                      [ MLP Block 2: Linear(64 -> 32) ]
+         │             │                      [ + ReLU + Dropout(0.2) -> (B, 32) ]
+         │             │                                      ▲
+         │             │                                      │
+         │             │                      [ MLP Block 1: Linear(64 -> 64) ]
+         │             │                      [ + ReLU + Dropout(0.2) -> (B, 64) ]
+         │             │                                      ▲
+         │             │                              ┌───────┴───────┐
+         │             │                              │ Concat (B,64) │
+         │             │                              └───────┬───────┘
+   GMF User Emb   GMF Item Emb                  MLP User Emb     MLP Item Emb
+     (B, 32)        (B, 32)                       (B, 32)          (B, 32)
+         ▲             ▲                              ▲                ▲
+         │             │                              │                │
+     User ID        Item ID                        User ID          Item ID
+      (B,)           (B,)                           (B,)             (B,)
 ```
+
+### Mathematical Formulation
+Given user index $u$ and book index $i$:
+
+$$\phi^{\mathrm{GMF}} = \mathbf{p}_u^G \odot \mathbf{q}_i^G \in \mathbb{R}^{32}, \qquad \phi^{\mathrm{MLP}} = f_{\mathrm{MLP}}\!\left([\mathbf{p}_u^M;\, \mathbf{q}_i^M]\right) \in \mathbb{R}^{16}$$
+
+$$\hat{y}_{ui} = \sigma\!\left(\mathbf{h}^{\top} [\phi^{\mathrm{GMF}};\, \phi^{\mathrm{MLP}}] + b\right)$$
+
+### NeuMF Layer-by-Layer Specification & Parameter Count
+Default hyperparameters from `configs/config.yaml`: `latent_dim_gmf = 32`, `latent_dim_mlp = 32`, `mlp_hidden_dims = [64, 32, 16]`, `dropout = 0.2`. Parameter counts below correspond to **Goodbooks-10k Full 6M** (`53,424` users, `10,000` books):
+
+| Component (`NeuMF`) | PyTorch Layer / Operation | Output Shape | Parameters (Full 6M) |
+| :--- | :--- | :---: | ---: |
+| `user_embedding_gmf` | `nn.Embedding(53424, 32)` | `(B, 32)` | 1,709,568 |
+| `item_embedding_gmf` | `nn.Embedding(10000, 32)` | `(B, 32)` | 320,000 |
+| `user_embedding_mlp` | `nn.Embedding(53424, 32)` | `(B, 32)` | 1,709,568 |
+| `item_embedding_mlp` | `nn.Embedding(10000, 32)` | `(B, 32)` | 320,000 |
+| GMF Interaction | Element-wise (Hadamard) product (`gmf_user * gmf_item`) | `(B, 32)` | 0 |
+| MLP Input Concat | `torch.cat([mlp_user, mlp_item], dim=-1)` | `(B, 64)` | 0 |
+| `mlp_layers` Block 1 | `nn.Linear(64, 64)` + **Rectified Linear Unit (ReLU)** + `nn.Dropout(p=0.2)` | `(B, 64)` | 4,160 |
+| `mlp_layers` Block 2 | `nn.Linear(64, 32)` + `ReLU` + `nn.Dropout(p=0.2)` | `(B, 32)` | 2,080 |
+| `mlp_layers` Block 3 | `nn.Linear(32, 16)` + `ReLU` + `nn.Dropout(p=0.2)` | `(B, 16)` | 528 |
+| Fusion Concat | `torch.cat([phi_gmf, phi_mlp], dim=-1)` | `(B, 48)` | 0 |
+| `affine_output` + `sigmoid` | `nn.Linear(48, 1)` + `nn.Sigmoid()` + `.view(-1)` | `(B,)` | 49 |
+| **Total (`NeuMF`, Full 6M)** | | | **4,065,953** |
+
+- Embedding tables account for **4,059,136 / 4,065,953 (99.83%)** of all parameters, while the MLP tower and output layer contribute **6,817** parameters.
+- On the **1M local subset** (`35,659` users, `10,000` books), `NeuMF` has **2,928,993** total parameters.
+
+### Standalone Branches
+- **GMF (`src/models/gmf.py`)**: Two embedding tables (`latent_dim = 32`), element-wise Hadamard product `(B, 32)` with no hidden layers, no `ReLU`, and no Dropout, followed directly by `nn.Linear(32, 1)` + `nn.Sigmoid()` (**2,029,601** parameters on Full 6M).
+- **MLP (`src/models/mlp.py`)**: Two embedding tables (`latent_dim = 32`), concatenation `(B, 64)`, 3 hidden layers `[64, 32, 16]` (each `Linear + ReLU + Dropout(0.2)`), and `nn.Linear(16, 1)` + `nn.Sigmoid()` (**2,036,353** parameters on Full 6M).
+
+### Initialization, Optimization & Pretrained Fusion
+- **Weight Initialization**: All `nn.Embedding` weights are initialized from $\mathcal{N}(0, 0.01^2)$; MLP `nn.Linear` weights use Kaiming Normal (`nonlinearity="relu"`) with zero bias; `affine_output` uses Kaiming Uniform (`nonlinearity="sigmoid"`) with zero bias.
+- **Loss & Regularization (`src/engine/trainer.py`)**: Trained with **Binary Cross-Entropy (BCE)** loss (`nn.BCELoss()`) over `Sigmoid` outputs using dynamic `1:4` negative sampling per epoch and Adam optimizer (`weight_decay = 1e-5`; `sgd` and `adamw` are also supported). No BatchNorm or LayerNorm is used; regularization relies on `Dropout(p=0.2)` after all 3 MLP hidden layers and L2 weight decay.
+- **Pretrained Weight Loading (`NeuMF.load_pretrained_weights`)**: Supports initializing from standalone GMF and MLP checkpoints by copying embedding tables and `mlp_layers`, fusing output weights as $[\alpha\,\mathbf{w}_{\mathrm{GMF}},\, (1 - \alpha)\,\mathbf{w}_{\mathrm{MLP}}]$ (default $\alpha = 0.5$), and averaging output biases $0.5(b_{\mathrm{GMF}} + b_{\mathrm{MLP}})$. In the reported Goodbooks-10k experiments, `NeuMF` is trained end-to-end from scratch and fine-tuned via `--resume` with LR annealing.
+
+### Batch Size (`B`) Across Pipeline Stages
+| Stage | Effective `B` | Configuration / Source |
+| :--- | :--- | :--- |
+| **Training (Local Default)** | `256` pairs | `train.batch_size: 256` in `configs/config.yaml` |
+| **Training (Full 6M Colab)** | `2,048` pairs | `--batch_size 2048` in `first_train.ipynb` & `hyper_param_cont.ipynb` |
+| **Validation / Test** | `10,000` pairs (`100` users × `100` candidates) | `evaluation.eval_batch_size: 100` flattened in `src/engine/evaluator.py` |
+| **Top-K Inference** | `1,024` unseen items | `batch_size = 1024` in `inference.py` |
 
 ---
 
